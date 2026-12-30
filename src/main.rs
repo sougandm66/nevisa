@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod audio;
+#[cfg(target_os = "macos")]
+mod macos;
 mod noise;
 mod terms;
 mod persian;
@@ -11,16 +13,14 @@ mod dictate;
 use dictate::Keys;
 use iced::{Background, Border, Font};
 mod shortcut;
+#[cfg(target_os = "linux")]
 fn notify(message: &str) {
-    #[cfg(target_os = "linux")]
-    {
-        let message = message.to_string();
-        std::thread::spawn(move || {
-            let _ = std::process::Command::new("notify-send")
-                .args(["-t", "1500", "Nevisa", &message])
-                .status();
-        });
-    }
+    let message = message.to_string();
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("notify-send")
+            .args(["-t", "1500", "Nevisa", &message])
+            .status();
+    });
 }
 fn config() -> PathBuf {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
@@ -97,7 +97,7 @@ fn main() -> iced::Result {
             )
             .ok(),
             size: iced::Size::new(1010., 720.),
-            exit_on_close_request: !cfg!(target_os = "linux"),
+            exit_on_close_request: !cfg!(any(target_os = "linux", target_os = "macos")),
             ..Default::default()
         })
         .run_with(move || {
@@ -143,6 +143,35 @@ fn dictation_without_destination_still_reaches_history() {
     assert_eq!(app.history[0].1,"سلام دنیا امروز خوبه تمام");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn closing_window_keeps_global_recording_alive_until_release() {
+    let mut app = App {
+        mic: true,
+        dictating: true,
+        job: Some(Job {
+            rx: mpsc::channel().1,
+            stop: Arc::new(AtomicBool::new(false)),
+        }),
+        ..Default::default()
+    };
+    let _ = app.update(Msg::Hide(iced::window::Id::unique()));
+    assert!(!app.job.as_ref().unwrap().stop.load(Ordering::Relaxed));
+    app.shortcut_event(Some(false));
+    assert!(app.job.as_ref().unwrap().stop.load(Ordering::Relaxed));
+}
+
+#[test]
+fn shortcut_test_does_not_record() {
+    let mut app = App {
+        testing: Some((std::time::Instant::now(), false)),
+        ..Default::default()
+    };
+    app.shortcut_event(Some(true));
+    app.shortcut_event(Some(false));
+    assert!(app.testing.is_none() && app.job.is_none() && !app.dictating);
+}
+
 struct Job {
     rx: mpsc::Receiver<String>,
     stop: Arc<AtomicBool>,
@@ -164,6 +193,8 @@ struct App {
     keys: Option<Keys>,
     target: Option<u32>,
     dictating: bool,
+    #[cfg(target_os = "macos")]
+    indicator: macos::Indicator,
     pending: Option<String>,
 
     draft: String,
@@ -246,13 +277,18 @@ impl App {
             }
             Msg::Quit => return iced::exit(),
             Msg::Hide(id) => {
-                self.hidden = true;
-                if self.mic && self.target.is_none() {
+                if self.mic && !self.dictating {
                     if let Some(j) = &self.job {
                         j.stop.store(true, Ordering::Relaxed);
                     }
                 }
-                return iced::window::change_mode(id, iced::window::Mode::Hidden);
+                #[cfg(target_os = "macos")]
+                return iced::window::minimize(id, true);
+                #[cfg(not(target_os = "macos"))]
+                {
+                    self.hidden = true;
+                    return iced::window::change_mode(id, iced::window::Mode::Hidden);
+                }
             }
             Msg::Toggle => self.collapsed = !self.collapsed,
             Msg::Page(page) => {
@@ -440,6 +476,14 @@ impl App {
                 }
                 #[cfg(any(target_os="windows",target_os="macos"))]
                 if self.testing.is_some() { self.shortcut_event(None); }
+                #[cfg(target_os = "macos")]
+                self.indicator.update(
+                    self.dictating || self.pending.is_some(),
+                    self.job.as_ref().is_none_or(|j| j.stop.load(Ordering::Relaxed)),
+                    self.level,
+                    &self.status,
+                    self.preview,
+                );
                 if let Some(k) = self.keys.as_mut() {
                     if self.target.is_some() {
                         let finishing = self
@@ -467,6 +511,10 @@ impl App {
                         // Losing a paste destination must not truncate the recording.
                         if self.job.is_none() {
                             self.status = "Paste unavailable • open the transcript in History".into();
+                            #[cfg(target_os = "macos")]
+                            if !Keys::paste_allowed() {
+                                self.status = macos::PASTE_ACCESS.into();
+                            }
                         }
                     } else if self.pending.take().is_some() {
                         self.target = None;
@@ -500,10 +548,9 @@ impl App {
                             }
                             Err(mpsc::TryRecvError::Empty) => break,
                             Err(_) => {
-                                if self.target.is_some() {
-                                    if self.status.starts_with("Error") {
-                                        notify(&self.status);
-                                    }
+                                #[cfg(target_os = "linux")]
+                                if self.target.is_some() && self.status.starts_with("Error") {
+                                    notify(&self.status);
                                 }
                                 if !self.draft.trim().is_empty() {
                                     self.history.insert(
@@ -762,7 +809,7 @@ impl App {
             content = content.push(block(
                 column![
                     row![label("Keyboard shortcut",16),Space::with_width(Fill),text(shortcut::display(&self.shortcut)).size(16).color(BLUE)],
-                    text(if cfg!(target_os="macos") { "Allow Nevisa in Privacy & Security → Accessibility for automatic paste. Use Fn for media keys." }
+                    text(if cfg!(target_os="macos") { "Privacy & Security: allow Microphone and Device Control and Data Access (Accessibility) for Nevisa." }
                         else { "Try Ctrl + Shift + K or a function key. Keep Nevisa running." }).size(14).color(MUTE),
                     keys,
                     text(hint)
@@ -823,7 +870,7 @@ impl App {
             ));
             content = content.push(row![label("Voice preview", 15), Space::with_width(Fill),
                 action(0, "Appearance", Msg::Page(6), 1)].align_y(iced::Center));
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
                 content = content.push(
                     row![

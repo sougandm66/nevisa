@@ -27,8 +27,14 @@ arboard = { version = "3", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(target_os="macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSRunningApplication", "libc"] }
-core-graphics = "0.25"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSWorkspace", "NSRunningApplication", "libc", "NSPanel", "NSWindow", "NSGraphics",
+    "NSResponder", "NSView", "NSBox", "NSControl", "NSTextField", "NSFont", "NSColor",
+    "NSScreen", "NSEvent", "objc2-core-foundation",
+] }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSGeometry"] }
+core-graphics = { version = "0.25", features = ["elcapitan"] }
 
 [profile.dev]
 debug = 0

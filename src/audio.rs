@@ -115,6 +115,10 @@ pub fn run(
             add(&mut text, words)
         }
     } else {
+        #[cfg(target_os = "macos")]
+        if crate::macos::microphone_denied() {
+            return Err("Microphone access denied".into());
+        }
         let dev = cpal::default_host()
             .default_input_device()
             .ok_or("No microphone")?;

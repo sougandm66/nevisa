@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+version=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml)
+test -n "$version"
 app=dist/Nevisa.app/Contents
 mkdir -p "$app/MacOS" "$app/Resources"
 cp assets/nevisa.icns "$app/Resources/"
@@ -12,7 +14,8 @@ cat > "$app/Info.plist" <<EOF
 <key>CFBundleIconFile</key><string>nevisa.icns</string>
 <key>CFBundleName</key><string>Nevisa</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
 <key>NSMicrophoneUsageDescription</key><string>Transcribe speech offline on your Mac.</string>
 </dict></plist>
 EOF

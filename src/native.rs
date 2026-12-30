@@ -39,8 +39,13 @@ impl Keys {
         let text = arboard::Clipboard::new().and_then(|mut clip| clip.get_text()).map_err(|_|())?;
         if text.replace("\r\n","\n") != expected.replace("\r\n","\n") ||
             self.modifiers_down() || self.focus()!=Some(window) { return Err(()); }
+        #[cfg(target_os = "macos")]
+        return os::paste(window);
+        #[cfg(target_os = "windows")]
         os::paste()
     }
+    #[cfg(target_os = "macos")]
+    pub fn paste_allowed() -> bool { os::paste_allowed() }
     pub fn hide(&mut self) {}
     pub fn meter(&mut self, _:f32, _:usize, _:bool, _: &str, _: &str, _: [u8;3]) -> Result<(),()> { Ok(()) }
 }
@@ -73,7 +78,7 @@ mod os {
 #[cfg(target_os="macos")]
 mod os {
     use objc2_app_kit::NSWorkspace;
-    use core_graphics::{event::{CGEvent,CGEventFlags,CGEventTapLocation},event_source::{CGEventSource,CGEventSourceStateID}};
+    use core_graphics::{event::{CGEvent,CGEventFlags},event_source::{CGEventSource,CGEventSourceStateID}};
     #[link(name="ApplicationServices",kind="framework")]
     unsafe extern "C" {
         fn CGPreflightPostEventAccess() -> bool;
@@ -81,24 +86,34 @@ mod os {
         fn CGEventSourceFlagsState(state:i32) -> u64;
     }
 
+    pub(super) fn external_pid(pid: i32) -> Option<u32> {
+        (pid > 0 && pid as u32 != std::process::id()).then_some(pid as u32)
+    }
+
     pub fn focus() -> Option<u32> {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        Some(app.processIdentifier() as u32)
+        external_pid(app.processIdentifier())
     }
     pub fn modifiers() -> bool {
         (unsafe { CGEventSourceFlagsState(0) } & 0x1e0000) != 0
     }
-    pub fn paste() -> Result<(),()> {
-        if !unsafe { CGPreflightPostEventAccess() } {
+    pub fn paste_allowed() -> bool {
+        unsafe { CGPreflightPostEventAccess() }
+    }
+
+    pub fn paste(pid: u32) -> Result<(),()> {
+        if !paste_allowed() {
             unsafe { CGRequestPostEventAccess(); }
             return Err(());
         }
         let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)?;
         let down = CGEvent::new_keyboard_event(source.clone(),9,true)?;
         let up = CGEvent::new_keyboard_event(source,9,false)?;
+        // The permission check may have changed the foreground application.
+        if focus() != Some(pid) || modifiers() { return Err(()); }
         for event in [down,up] {
             event.set_flags(CGEventFlags::CGEventFlagCommand);
-            event.post(CGEventTapLocation::HID);
+            event.post_to_pid(pid as i32);
         }
         Ok(())
     }
@@ -109,4 +124,12 @@ fn native_shortcut_names() {
     for key in ["F8","Ctrl+Shift+KeyK","Alt+Space","Super+Shift+Digit8"] {
         key.parse::<HotKey>().unwrap();
     }
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn paste_destination_must_be_another_app() {
+    assert_eq!(os::external_pid(std::process::id() as i32), None);
+    assert_eq!(os::external_pid(-1), None);
+    assert_eq!(os::external_pid(0), None);
+    assert_eq!(os::external_pid(12345), Some(12345));
 }
